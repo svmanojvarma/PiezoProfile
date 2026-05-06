@@ -1,0 +1,407 @@
+import numpy as np
+import matplotlib.pyplot as plt
+
+# ============================================================================
+# SYSTEM PARAMETERS 
+# ============================================================================
+print("=" * 60)
+print("SINUSOIDAL FMC ANALYSIS")
+print("=" * 60)
+
+# Given parameters
+f_sine = 65.0          # Hz (fixed to frame rate)
+t_exp = 0.0007         # s (0.7 ms exposure time)
+pitch = 3.2e-6         # m (pixel pitch)
+f = 1.067              # m (focal length)
+d = 0.2                # m (mirror to FPA distance)
+mirror_factor = 2.0    # Mirror reflects light, doubles angular effect
+
+# Updated orbital parameters
+v_sat = 7063.0         # m/s (UPDATED: satellite velocity)
+H = 500000.0           # m (altitude)
+fmc_factor = 3.3       # pixels to compensate
+
+print(f"Satellite velocity: {v_sat} m/s")
+print(f"FMC factor: {fmc_factor} pixels")
+print(f"Sinusoidal frequency: {f_sine} Hz")
+print(f"Exposure time: {t_exp*1000:.2f} ms")
+
+# ============================================================================
+# CORRECTED CALCULATIONS
+# ============================================================================
+# Ground angular rate (relative to satellite)
+ground_angular_rate = v_sat / H  # rad/s
+
+# Required motion in pixels and on FPA
+required_pixel_motion = fmc_factor  # pixels
+required_fpa_motion = required_pixel_motion * pitch  # meters on FPA
+
+# CORRECTED: Required angular sweep for mirror
+# Mirror only needs to move half the ground angular motion due to 2× reflection
+required_angular_sweep = required_fpa_motion / (2 * d)  # rad
+
+# Required angular velocity
+required_velocity = required_angular_sweep / t_exp  # rad/s
+
+print(f"\nCalculated Parameters:")
+print(f"  Ground angular rate: {ground_angular_rate*1e6:.2f} μrad/s")
+print(f"  Required FPA motion: {required_fpa_motion*1e6:.2f} μm ({required_pixel_motion:.1f} pixels)")
+print(f"  Required angular sweep: {required_angular_sweep*1e6:.2f} μrad")
+print(f"  Required angular velocity: {required_velocity*1e3:.2f} mrad/s")
+
+# ============================================================================
+# SINUSOIDAL PARAMETERS
+# ============================================================================
+omega = 2 * np.pi * f_sine  # rad/s
+A = required_velocity / omega  # rad (amplitude) - CORRECTED!
+v_max = A * omega  # Should equal required_velocity
+
+print(f"\nSinusoidal Parameters:")
+print(f"  ω = {omega:.1f} rad/s")
+print(f"  Amplitude A = {A*1e6:.2f} μrad")
+print(f"  v_max = Aω = {v_max*1e3:.2f} mrad/s")
+print(f"  ω*t_exp/2 = {omega*t_exp/2:.3f} rad ({np.degrees(omega*t_exp/2):.1f}°)")
+print(f"  sin(ω*t_exp/2) = {np.sin(omega*t_exp/2):.4f}")
+
+# Expected angular sweep from sinusoidal
+expected_angular_sweep = 2 * A * np.sin(omega * t_exp / 2)
+print(f"  Expected Δθ_mirror = 2A sin(ωt_exp/2) = {expected_angular_sweep*1e6:.2f} μrad")
+
+# ============================================================================
+# 1. PLOT COMPLETE SINUSOIDAL PROFILE
+# ============================================================================
+def plot_complete_profile():
+    """Plot complete sinusoidal profile over several periods"""
+    # Time for 3 periods
+    T = 1/f_sine  # Period
+    t = np.linspace(-1.5*T, 1.5*T, 1000)
+    
+    # Position and velocity
+    theta = A * np.sin(omega * t)        # Mirror angle
+    velocity = A * omega * np.cos(omega * t)  # Angular velocity
+    
+    fig, axes = plt.subplots(2, 1, figsize=(12, 8))
+    
+    # Plot position
+    ax1 = axes[0]
+    ax1.plot(t*1000, theta*1e6, 'b-', linewidth=2, label=f'θ(t) = {A*1e6:.2f} sin(ωt) μrad')
+    ax1.axhline(y=0, color='k', linestyle='-', alpha=0.3)
+    ax1.axvline(x=0, color='r', linestyle='--', alpha=0.5, label='t=0 (velocity max)')
+    ax1.set_ylabel('Mirror Angle [μrad]', fontsize=12)
+    ax1.set_title(f'Mirror Position (A = {A*1e6:.2f} μrad, f = {f_sine} Hz)', fontsize=12)
+    ax1.legend(loc='upper right')
+    ax1.grid(True, alpha=0.3)
+    
+    # Plot velocity
+    ax2 = axes[1]
+    ax2.plot(t*1000, velocity*1e3, 'g-', linewidth=2, label=f'v(t) = {v_max*1e3:.2f} cos(ωt) mrad/s')
+    ax2.axhline(y=required_velocity*1e3, color='r', linestyle=':', 
+                linewidth=2, label=f'Required: {required_velocity*1e3:.2f} mrad/s')
+    ax2.axhline(y=0, color='k', linestyle='-', alpha=0.3)
+    ax2.axvline(x=0, color='r', linestyle='--', alpha=0.5)
+    ax2.set_xlabel('Time [ms]', fontsize=12)
+    ax2.set_ylabel('Angular Velocity [mrad/s]', fontsize=12)
+    ax2.set_title(f'Mirror Velocity (v_max = {v_max*1e3:.2f} mrad/s)', fontsize=12)
+    ax2.legend(loc='upper right')
+    ax2.grid(True, alpha=0.3)
+    
+    plt.tight_layout()
+    plt.savefig('1_sinusoidal_profile_vsat7063_fmc33.png', dpi=300, bbox_inches='tight')
+    plt.show()
+    print("✓ Saved complete sinusoidal profile")
+
+# ============================================================================
+# 2. PLOT FMC PROFILE DURING EXPOSURE
+# ============================================================================
+def plot_exposure_profile():
+    """Zoom in on exposure window around velocity maximum"""
+    # Exposure window: centered at t=0 where velocity is maximum
+    t_start = -t_exp/2
+    t_end = t_exp/2
+    t_exp_array = np.linspace(t_start, t_end, 500)
+    
+    # Mirror parameters during exposure
+    theta = A * np.sin(omega * t_exp_array)            # Position
+    velocity = A * omega * np.cos(omega * t_exp_array) # Velocity
+    
+    # Required constant velocity profile
+    required_vel_array = np.full_like(t_exp_array, required_velocity)
+    
+    fig, axes = plt.subplots(2, 1, figsize=(12, 8))
+    
+    # Plot position during exposure
+    ax1 = axes[0]
+    ax1.plot(t_exp_array*1000, theta*1e6, 'b-', linewidth=2, label=f'Mirror position')
+    ax1.axhline(y=0, color='k', linestyle='-', alpha=0.3)
+    ax1.axvline(x=0, color='r', linestyle='--', alpha=0.7, label='Center (max velocity)')
+    ax1.axvline(x=t_start*1000, color='gray', linestyle=':', alpha=0.7, label='Exposure start')
+    ax1.axvline(x=t_end*1000, color='gray', linestyle=':', alpha=0.7, label='Exposure end')
+    
+    # Mark start and end positions
+    theta_start = A * np.sin(omega * t_start)
+    theta_end = A * np.sin(omega * t_end)
+    ax1.plot(t_start*1000, theta_start*1e6, 'ko', markersize=8)
+    ax1.plot(t_end*1000, theta_end*1e6, 'ko', markersize=8)
+    
+    # Add annotation for angular sweep
+    delta_theta = theta_end - theta_start
+    ax1.annotate(f'Δθ = {delta_theta*1e6:.2f} μrad', 
+                xy=(t_end*1000, theta_end*1e6),
+                xytext=(t_end*1000*0.8, theta_end*1e6*0.5),
+                arrowprops=dict(arrowstyle='->', color='black'),
+                fontsize=10)
+    
+    ax1.set_ylabel('Mirror Angle [μrad]', fontsize=12)
+    ax1.set_title(f'Mirror Position During Exposure ({t_exp*1000:.2f} ms)', fontsize=12)
+    ax1.legend(loc='upper left')
+    ax1.grid(True, alpha=0.3)
+    
+    # Plot velocity comparison
+    ax2 = axes[1]
+    ax2.plot(t_exp_array*1000, velocity*1e3, 'g-', linewidth=2, label='Mirror velocity v(t)')
+    ax2.plot(t_exp_array*1000, required_vel_array*1e3, 'r--', linewidth=2, 
+             label=f'Required: {required_velocity*1e3:.2f} mrad/s')
+    ax2.axhline(y=0, color='k', linestyle='-', alpha=0.3)
+    ax2.axvline(x=0, color='r', linestyle='--', alpha=0.7)
+    
+    # Shade where mirror is slower than required
+    ax2.fill_between(t_exp_array*1000, velocity*1e3, required_vel_array*1e3, 
+                     where=(velocity < required_vel_array), alpha=0.3, color='red',
+                     label='Mirror slower than required')
+    
+    ax2.set_xlabel('Time [ms]', fontsize=12)
+    ax2.set_ylabel('Angular Velocity [mrad/s]', fontsize=12)
+    ax2.set_title('Velocity Comparison During Exposure', fontsize=12)
+    ax2.legend(loc='upper right')
+    ax2.grid(True, alpha=0.3)
+    
+    plt.tight_layout()
+    plt.savefig('2_exposure_profile_vsat7063_fmc33.png', dpi=300, bbox_inches='tight')
+    plt.show()
+    print("✓ Saved exposure profile")
+    
+    # Calculate velocity error
+    velocity_error = (velocity - required_vel_array) / required_vel_array * 100  # %
+    max_vel_error = np.max(np.abs(velocity_error))
+    print(f"  Max velocity error: {max_vel_error:.2f}%")
+    
+    return delta_theta
+
+# ============================================================================
+# 3. PLOT MIRROR MOTION DURING EXPOSURE (CONVERTED TO FPA) - CORRECTED
+# ============================================================================
+def plot_fpa_motion():
+    """Plot accumulated motion on FPA during exposure - CORRECTED VERSION"""
+    # Time array during exposure
+    t_start = -t_exp/2
+    t_end = t_exp/2
+    t_exp_array = np.linspace(t_start, t_end, 500)
+    
+    # ============================================================
+    # 1. MIRROR MOTION (Sinusoidal FMC)
+    # ============================================================
+    theta_start = A * np.sin(omega * t_start)
+    theta_mirror = A * np.sin(omega * t_exp_array)
+    theta_relative = theta_mirror - theta_start  # Angular motion from start
+    
+    # Convert to FPA motion: Mirror reflects light → factor of 2
+    fpa_motion_mirror = mirror_factor * f * theta_relative  # meters on FPA
+    pixel_motion_mirror = fpa_motion_mirror / pitch  # pixels
+    
+    # ============================================================
+    # 2. GROUND MOTION (No FMC)
+    # ============================================================
+    # Ground angular motion relative to satellite
+    time_from_start = t_exp_array - t_start
+    ground_angular_motion = ground_angular_rate * time_from_start
+    
+    # Ground motion on FPA (NO mirror factor)
+    fpa_motion_ground = f * ground_angular_motion  # meters on FPA
+    pixel_motion_ground = fpa_motion_ground / pitch  # pixels
+    
+    # ============================================================
+    # 3. IDEAL FMC MOTION (Perfect compensation)
+    # ============================================================
+    # Ideal: mirror cancels ground motion exactly
+    # This means mirror FPA motion should equal ground FPA motion
+    pixel_motion_ideal = pixel_motion_ground.copy()  # Ideal is to match ground exactly
+    
+    # ============================================================
+    # 4. RESIDUAL ERROR (What's left uncompensated)
+    # ============================================================
+    # Residual = Ground motion - Mirror motion
+    residual_fpa = fpa_motion_ground - fpa_motion_mirror
+    residual_pixels = residual_fpa / pitch
+    
+    # ============================================================
+    # 5. FINAL VALUES
+    # ============================================================
+    final_mirror_pixels = pixel_motion_mirror[-1]
+    final_ground_pixels = pixel_motion_ground[-1]
+    final_ideal_pixels = pixel_motion_ideal[-1]
+    final_residual_pixels = residual_pixels[-1]
+    
+    # Print summary
+    print(f"\nMOTION ANALYSIS:")
+    print(f"  Required motion: {required_pixel_motion:.2f} pixels")
+    print(f"  Mirror motion achieved: {final_mirror_pixels:.3f} pixels")
+    print(f"  Ground motion (no FMC): {final_ground_pixels:.3f} pixels")
+    print(f"  Residual error: {final_residual_pixels:.3f} pixels")
+    print(f"  Percentage of required: {(final_mirror_pixels/required_pixel_motion)*100:.1f}%")
+    
+    # Plot results
+    fig, axes = plt.subplots(2, 1, figsize=(12, 8))
+    
+    # Plot 1: Motion comparison
+    ax1 = axes[0]
+    ax1.plot(t_exp_array*1000, pixel_motion_mirror, 'b-', linewidth=3, 
+             label=f'Mirror FMC: {final_mirror_pixels:.3f} px')
+    ax1.plot(t_exp_array*1000, pixel_motion_ground, 'r--', linewidth=2, 
+             label=f'Ground (no FMC): {final_ground_pixels:.3f} px')
+    ax1.plot(t_exp_array*1000, pixel_motion_ideal, 'g:', linewidth=2,
+             label=f'Ideal target: {required_pixel_motion:.2f} px')
+    
+    ax1.axhline(y=required_pixel_motion, color='g', linestyle=':', alpha=0.5)
+    ax1.axhline(y=0, color='k', linestyle='-', alpha=0.3)
+    ax1.axvline(x=0, color='gray', linestyle='--', alpha=0.5)
+    
+    ax1.set_ylabel('Motion on FPA [pixels]', fontsize=12)
+    ax1.set_title(f'Accumulated Motion During Exposure\n(v_sat = {v_sat} m/s, FMC factor = {fmc_factor} px)', fontsize=12)
+    ax1.legend(loc='upper left')
+    ax1.grid(True, alpha=0.3)
+    
+    # Add text box with parameters
+    textstr = (f'Parameters:\n'
+               f'v_sat = {v_sat} m/s\n'
+               f'FMC factor = {fmc_factor} px\n'
+               f'A = {A*1e6:.2f} μrad\n'
+               f'f = {f_sine} Hz')
+    props = dict(boxstyle='round', facecolor='wheat', alpha=0.5)
+    ax1.text(0.02, 0.98, textstr, transform=ax1.transAxes, fontsize=10,
+             verticalalignment='top', bbox=props)
+    
+    # Plot 2: Residual error
+    ax2 = axes[1]
+    ax2.plot(t_exp_array*1000, residual_pixels*1000, 'r-', linewidth=2)
+    ax2.fill_between(t_exp_array*1000, residual_pixels*1000, 0, alpha=0.3, color='red')
+    
+    ax2.axhline(y=0, color='k', linestyle='-', alpha=0.3)
+    ax2.axhline(y=100, color='gray', linestyle='--', alpha=0.5, label='0.1 pixel = 100 mpix')
+    ax2.axhline(y=-100, color='gray', linestyle='--', alpha=0.5)
+    
+    ax2.plot(t_end*1000, final_residual_pixels*1000, 'ro', markersize=8,
+             label=f'Final: {final_residual_pixels*1000:.1f} mpix')
+    
+    ax2.set_xlabel('Time [ms]', fontsize=12)
+    ax2.set_ylabel('Residual Error [millipixels]\n(Ground - Mirror)', fontsize=12)
+    ax2.set_title(f'Residual Motion Error', fontsize=12)
+    ax2.legend(loc='upper right')
+    ax2.grid(True, alpha=0.3)
+    
+    # Set y-limits based on error magnitude
+    error_max = np.max(np.abs(residual_pixels*1000))
+    y_limit = max(150, error_max * 1.2)
+    ax2.set_ylim([-y_limit, y_limit])
+    
+    plt.tight_layout()
+    plt.savefig('3_fpa_motion_vsat7063_fmc33.png', dpi=300, bbox_inches='tight')
+    plt.show()
+    print("✓ Saved FPA motion plot")
+    
+    # Check requirement
+    requirement_met = abs(final_residual_pixels) <= 0.1
+    
+    print(f"\nREQUIREMENT CHECK (<0.1 pixel residual):")
+    if requirement_met:
+        print(f"  ✓ MET! Residual = {final_residual_pixels:.3f} pixels")
+    else:
+        print(f"  ✗ NOT MET! Residual = {final_residual_pixels:.3f} pixels")
+    
+    return final_residual_pixels
+
+# ============================================================================
+# ADDITIONAL ANALYSIS: COMPARE WITH HAND CALCULATION
+# ============================================================================
+def verify_calculation():
+    """Verify against hand calculation"""
+    print("\n" + "=" * 60)
+    print("VERIFICATION AGAINST HAND CALCULATION")
+    print("=" * 60)
+    
+    # Hand calculation method
+    hand_fpa_motion = fmc_factor * pitch  # 3.3 × 3.2e-6 = 10.56e-6 m
+    hand_angular_sweep = hand_fpa_motion / (2 * f)  # 10.56e-6 / (2×1.067) = 4.95e-6 rad
+    hand_required_velocity = hand_angular_sweep / t_exp  # 4.95e-6 / 0.0007 = 7.07e-3 rad/s
+    hand_A = hand_required_velocity / omega  # 7.07e-3 / 408.4 = 17.31e-6 rad
+    
+    print(f"Hand calculation:")
+    print(f"  FPA motion: {hand_fpa_motion*1e6:.2f} μm")
+    print(f"  Angular sweep: {hand_angular_sweep*1e6:.2f} μrad")
+    print(f"  Required velocity: {hand_required_velocity*1e3:.2f} mrad/s")
+    print(f"  Amplitude A: {hand_A*1e6:.2f} μrad")
+    
+    print(f"\nCode calculation:")
+    print(f"  Amplitude A: {A*1e6:.2f} μrad")
+    print(f"  Difference: {(A-hand_A)*1e6:.2f} μrad ({abs((A-hand_A)/hand_A)*100:.1f}%)")
+    
+    # Expected mirror motion from sinusoidal
+    expected_sweep = 2 * A * np.sin(omega * t_exp / 2)
+    expected_fpa_motion = 2 * f * expected_sweep
+    expected_pixels = expected_fpa_motion / pitch
+    
+    print(f"\nExpected from sinusoidal:")
+    print(f"  Angular sweep: {expected_sweep*1e6:.2f} μrad")
+    print(f"  FPA motion: {expected_fpa_motion*1e6:.2f} μm")
+    print(f"  Pixels: {expected_pixels:.3f}")
+
+# ============================================================================
+# MAIN EXECUTION
+# ============================================================================
+def main():
+    print("\n" + "=" * 60)
+    print("EXECUTING SINUSOIDAL FMC ANALYSIS")
+    print("=" * 60)
+    print(f"Parameters: v_sat = {v_sat} m/s, FMC factor = {fmc_factor} pixels")
+    
+    # 1. Plot complete sinusoidal profile
+    plot_complete_profile()
+    
+    # 2. Plot FMC profile during exposure
+    delta_theta = plot_exposure_profile()
+    print(f"  Mirror angular sweep: {delta_theta*1e6:.2f} μrad")
+    
+    # 3. Plot mirror motion converted to FPA
+    final_residual = plot_fpa_motion()
+    
+    # 4. Verify against hand calculation
+    verify_calculation()
+    
+    print("\n" + "=" * 60)
+    print("ANALYSIS COMPLETE")
+    print("=" * 60)
+    
+    print(f"\nSUMMARY:")
+    print(f"1. Satellite velocity: {v_sat} m/s")
+    print(f"2. FMC factor: {fmc_factor} pixels ({fmc_factor * pitch*1e6:.2f} μm)")
+    print(f"3. Sinusoidal amplitude: {A*1e6:.2f} μrad")
+    print(f"4. Mirror achieves: {(A*2*np.sin(omega*t_exp/2)*1e6):.2f} μrad sweep")
+    print(f"5. Residual error: {final_residual:.3f} pixels")
+    
+    if abs(final_residual) < 0.1:
+        print(f"\n✓ Sinusoidal FMC MEETS <0.1 pixel requirement!")
+    else:
+        print(f"\n✗ Does not meet <0.1 pixel requirement.")
+    
+    return {
+        'v_sat': v_sat,
+        'fmc_factor': fmc_factor,
+        'amplitude_μrad': A*1e6,
+        'final_residual_pixels': final_residual,
+        'requirement_met': abs(final_residual) <= 0.1
+    }
+
+# ============================================================================
+# RUN ANALYSIS
+# ============================================================================
+if __name__ == "__main__":
+    results = main()
