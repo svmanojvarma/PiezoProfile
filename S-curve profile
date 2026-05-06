@@ -1,0 +1,200 @@
+import numpy as np
+import matplotlib.pyplot as plt
+
+# Motion profile parameters
+v_max = 88.0        # mrad/s
+t1 = 0.002          # s - Acceleration phase
+t2 = 0.0084         # s - Constant velocity phase
+t3 = 0.002          # s - Deceleration to zero phase
+t_rise = t1 + t2 + t3  # 0.0124 s
+
+# Rise motion distances (in mrad)
+a_rise = v_max / t1     # 44,000 mrad/s²
+a_decel = v_max / t3    # 44,000 mrad/s²
+s1 = 0.5 * v_max * t1   # 0.088 mrad
+s2 = v_max * t2         # 0.7392 mrad
+s3 = 0.5 * v_max * t3   # 0.088 mrad
+s_peak_mrad = s1 + s2 + s3   # 0.9152 mrad
+
+# Convert to radians for linear displacement calculation
+s_peak_rad = s_peak_mrad / 1000.0  # Convert mrad to rad (0.0009152 rad)
+
+# Return motion parameters (total time = 15 ms)
+t_total_target = 0.015  # 15 ms
+t_return = t_total_target - t_rise  # 0.0026 s = 2.6 ms
+t4 = t_return / 2       # 0.0013 s
+t5 = t_return / 2       # 0.0013 s
+v_return = 2 * s_peak_mrad / t_return  # 704.0 mrad/s
+a_return = v_return / t4          # 541,538 mrad/s²
+
+# Piezo geometry
+r = 50e-3                # 50 mm distance from mirror center (in meters)
+max_piezo_stroke = 60e-6 # 60 µm maximum displacement (in meters)
+voltage_max = 150        # 150 V maximum voltage
+reference_offset = 5e-6  # 5 µm reference offset (mirror zero position when piezo at 5 µm, provides buffer to undershoot)
+
+
+print(f"Peak angular amplitude: {s_peak_mrad:.4f} mrad")
+print(f"Peak angular amplitude in rad: {s_peak_rad:.8f} rad")
+print(f"Distance from pivot: {r*1e6:.0f} µm = {r:.2e} m")
+print(f"Expected linear displacement: {s_peak_rad:.8f} rad × {r:.2e} m = {s_peak_rad * r:.2e} m = {s_peak_rad * r * 1e9:.2f} nm")
+
+# Generate time array
+dt = 1e-6  # 1µs resolution
+t_rise_array = np.arange(0, t_rise, dt)
+t_return_array = np.arange(t_rise, t_total_target, dt)
+t_total_array = np.concatenate([t_rise_array, t_return_array])
+
+# Calculate angular position profile (IN MRAD)
+pos_angular_mrad = np.zeros_like(t_total_array)
+
+# Phase 1: Acceleration (0 to t1)
+mask1 = t_rise_array <= t1
+t = t_rise_array[mask1]
+pos_angular_mrad[:len(t_rise_array)][mask1] = 0.5 * a_rise * t**2
+
+# Phase 2: Constant velocity (t1 to t1+t2)
+mask2 = (t_rise_array > t1) & (t_rise_array <= t1 + t2)
+t = t_rise_array[mask2] - t1
+pos_angular_mrad[:len(t_rise_array)][mask2] = s1 + v_max * t
+
+# Phase 3: Deceleration to zero (t1+t2 to t_rise)
+mask3 = t_rise_array > t1 + t2
+t = t_rise_array[mask3] - (t1 + t2)
+pos_angular_mrad[:len(t_rise_array)][mask3] = s1 + s2 + v_max * t - 0.5 * a_decel * t**2
+
+# Return motion
+t_local = t_return_array - t_rise
+return_indices = slice(len(t_rise_array), None)
+
+# Phase 4: Acceleration to peak negative velocity
+mask4 = t_local <= t4
+t = t_local[mask4]
+pos_angular_mrad[return_indices][mask4] = s_peak_mrad - 0.5 * a_return * t**2
+
+# Phase 5: Deceleration to zero
+mask5 = t_local > t4
+t = t_local[mask5] - t4
+pos_angular_mrad[return_indices][mask5] = s_peak_mrad - (0.5 * a_return * t4**2) - v_return * t + 0.5 * a_return * t**2
+
+# Convert angular position from MRAD to RADIANS
+pos_angular_rad = pos_angular_mrad / 1000.0  # mrad to rad conversion
+
+# Calculate linear displacement at piezo (displacement from mirror zero position)
+pos_linear_from_zero = pos_angular_rad * r  # meters
+
+# Add reference offset (piezo at 5 µm when mirror at zero)
+pos_linear_absolute = reference_offset + pos_linear_from_zero  # meters
+
+# Ensure piezo never goes below 0 (protection against undershoot)
+pos_linear_absolute = np.maximum(pos_linear_absolute, 0)
+
+# Calculate piezo sensitivity (µm/V)
+usable_stroke = max_piezo_stroke - reference_offset  # 55 µm usable from reference to max
+sensitivity = usable_stroke / voltage_max  # = 55e-6 / 150 = 3.6667e-7 m/V = 0.3667 µm/V
+
+# Convert linear displacement to voltage
+voltage = pos_linear_absolute / sensitivity  # Volts
+
+# Ensure voltage stays within 0-150V
+voltage = np.clip(voltage, 0, voltage_max)
+
+# Print verification of key values
+print("\n=== CALCULATED VALUES ===")
+print(f"Max angular position (mrad): {np.max(pos_angular_mrad):.4f} mrad")
+print(f"Max angular position (rad): {np.max(pos_angular_rad):.8f} rad")
+print(f"Max linear displacement from zero: {np.max(pos_linear_from_zero)*1e9:.2f} nm")
+print(f"Absolute piezo position (with offset): {np.max(pos_linear_absolute)*1e6:.4f} µm")
+print(f"Reference offset: {reference_offset*1e6:.0f} µm")
+print(f"Total displacement from reference: {(np.max(pos_linear_absolute) - reference_offset)*1e6:.4f} µm")
+
+# Create plots
+fig, axes = plt.subplots(3, 1, figsize=(12, 10))
+
+# Plot 1: Angular position (mrad)
+axes[0].plot(t_total_array*1000, pos_angular_mrad, 'b-', linewidth=2)
+axes[0].set_ylabel('Angular Position (mrad)', fontsize=12)
+axes[0].grid(True, alpha=0.3)
+axes[0].axhline(y=s_peak_mrad, color='r', linestyle='--', alpha=0.5, label=f'Peak = {s_peak_mrad:.4f} mrad')
+axes[0].axhline(y=0, color='gray', linestyle='-', alpha=0.3)
+axes[0].axvline(x=t1*1000, color='g', linestyle='--', alpha=0.5, label='Start compensation')
+axes[0].axvline(x=(t1+t2)*1000, color='g', linestyle='--', alpha=0.5, label='End compensation')
+axes[0].set_ylim(-0.1, 1.0)
+axes[0].legend(loc='center left')
+axes[0].set_title('Mirror Angular Motion', fontsize=12, fontweight='bold')
+
+# Plot 2: Piezo linear displacement (absolute)
+axes[1].plot(t_total_array*1000, pos_linear_absolute*1e6, 'r-', linewidth=2)
+axes[1].set_ylabel('Piezo Displacement (µm)', fontsize=12)
+axes[1].grid(True, alpha=0.3)
+axes[1].axhline(y=reference_offset*1e6, color='blue', linestyle='--', alpha=0.5, label=f'Reference (mirror zero) = {reference_offset*1e6:.0f} µm')
+axes[1].axhline(y=0, color='gray', linestyle='-', alpha=0.3)
+axes[1].axhline(y=max_piezo_stroke*1e6, color='purple', linestyle=':', alpha=0.5, label=f'Max stroke = {max_piezo_stroke*1e6:.0f} µm')
+axes[1].fill_between([0, t_total_target*1000], 0, max_piezo_stroke*1e6, 
+                      alpha=0.1, color='green', label='Safe operating range')
+axes[1].set_ylim(0, max_piezo_stroke*1e6 + 5)
+axes[1].legend(loc='center left')
+axes[1].set_title('Piezo Absolute Displacement (5 µm reference offset)', fontsize=12, fontweight='bold')
+
+# Plot 3: Piezo voltage
+axes[2].plot(t_total_array*1000, voltage, 'g-', linewidth=2)
+axes[2].set_ylabel('Voltage (V)', fontsize=12)
+axes[2].set_xlabel('Time (ms)', fontsize=12)
+axes[2].grid(True, alpha=0.3)
+axes[2].axhline(y=0, color='gray', linestyle='-', alpha=0.3)
+axes[2].axhline(y=voltage_max, color='purple', linestyle=':', alpha=0.5, label=f'Max voltage = {voltage_max} V')
+axes[2].fill_between([0, t_total_target*1000], 0, voltage_max, alpha=0.1, color='green', label='Safe voltage range')
+axes[2].legend(loc='center left')
+axes[2].set_title('Piezo Drive Voltage', fontsize=12, fontweight='bold')
+
+# Add timestamp annotations
+timestamps = [0, t1*1000, (t1+t2)*1000, t_rise*1000, (t_rise+t4)*1000, t_total_target*1000]
+labels = ['t=0', f't₁={t1*1000:.1f}ms', f't₂={(t1+t2)*1000:.1f}ms', 
+          f't₃={t_rise*1000:.1f}ms', f't₄={(t_rise+t4)*1000:.1f}ms', f't₅={t_total_target*1000:.1f}ms']
+
+for ax in axes:
+    for ts, label in zip(timestamps, labels):
+        ax.axvline(x=ts, color='gray', linestyle=':', alpha=0.3)
+        if ax == axes[2]:
+            ax.text(ts, ax.get_ylim()[1]*0.95, label, rotation=45, fontsize=8, ha='right')
+
+plt.suptitle('Piezo Actuator Motion Profile for Mirror Compensation', fontsize=14, fontweight='bold')
+plt.tight_layout()
+
+# Save the plot
+plt.savefig('piezo_motion_profile_corrected.png', dpi=300, bbox_inches='tight')
+print("\nPlot saved as 'piezo_motion_profile_corrected.png'")
+
+# Print detailed piezo requirements
+print("\n=== PIEZO ACTUATOR DETAILS ===")
+print(f"\nMirror Motion:")
+print(f"  Angular amplitude: {s_peak_mrad:.4f} mrad")
+print(f"  Angular amplitude in rad: {s_peak_rad:.6f} rad")
+print(f"  Rise time: {t_rise*1000:.1f} ms")
+print(f"  Return time: {t_return*1000:.1f} ms")
+print(f"  Total cycle time: {t_total_target*1000:.1f} ms")
+
+print(f"\nPiezo Configuration:")
+print(f"  Distance from pivot: {r*1e6:.0f} µm")
+print(f"  Maximum stroke: {max_piezo_stroke*1e6:.0f} µm")
+print(f"  Reference offset: {reference_offset*1e6:.0f} µm (mirror zero position)")
+print(f"  Peak displacement from mirror zero: {np.max(pos_linear_from_zero)*1e9:.2f} nm")
+print(f"  Absolute peak displacement: {np.max(pos_linear_absolute)*1e6:.4f} µm")
+
+print(f"\nPiezo Sensitivity:")
+print(f"  Voltage range: 0 - {voltage_max} V")
+print(f"  Usable stroke: {usable_stroke*1e6:.0f} µm (from {reference_offset*1e6:.0f} to {max_piezo_stroke*1e6:.0f} µm)")
+print(f"  Sensitivity: {sensitivity*1e6:.4f} µm/V = {sensitivity*1e9:.1f} nm/V")
+
+print(f"\nOperating Points:")
+print(f"  Reference displacement: {reference_offset*1e6:.0f} µm at {reference_offset/sensitivity:.1f} V")
+print(f"  Minimum displacement: {np.min(pos_linear_absolute)*1e6:.2f} µm at {np.min(voltage):.1f} V")
+print(f"  Maximum displacement: {np.max(pos_linear_absolute)*1e6:.4f} µm at {np.max(voltage):.1f} V")
+print(f"  Voltage swing: {np.max(voltage) - np.min(voltage):.1f} V")
+
+print(f"\nSafety Margins:")
+print(f"  Displacement below max: {(max_piezo_stroke - np.max(pos_linear_absolute))*1e6:.2f} µm margin")
+print(f"  Displacement above min: {np.min(pos_linear_absolute)*1e6:.2f} µm (protected against undershoot)")
+print(f"  Voltage below max: {voltage_max - np.max(voltage):.1f} V margin")
+
+plt.show()
